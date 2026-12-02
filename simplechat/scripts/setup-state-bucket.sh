@@ -46,7 +46,7 @@ else
   aws s3api wait bucket-exists --bucket "${BUCKET}" --expected-bucket-owner "${ACCOUNT_ID}"
 fi
 
-# 一般公開を禁止する
+# パブリックアクセスをすべてブロック: 一般公開を禁止する
 aws s3api put-public-access-block --bucket "${BUCKET}" \
   --public-access-block-configuration \
   "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"

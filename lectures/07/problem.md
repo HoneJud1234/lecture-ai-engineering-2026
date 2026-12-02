@@ -191,10 +191,15 @@ allowed_emails      = ["your-name@example.ac.jp"]
 3. 初期化して、書式と構文を確かめてから、変更計画を作ります
 
 ```bash
+# Terraform の初期化（provider のダウンロードと state の保存先の設定）
 terraform init -backend-config=backend.hcl
 terraform fmt -check
 terraform validate
+# plan は、.tf ファイル、state、実際の AWS の状態を比べて、何が変わるかを表示する
+#  -out=day7.tfplanは、「Plan: 30 to add, 0 to change, 0 to destroy.」 のように、予告をファイルに保存する指定
 terraform plan -out=day7.tfplan
+# day7.tfplan の内容を表示する
+# terraform show day7.tfplan
 ```
 
 4. plan の表示で、次の 3 つを確かめます
@@ -216,7 +221,8 @@ terraform plan -out=day7.tfplan
 
 ```bash
 terraform apply day7.tfplan
-terraform output
+# terraform applyでも output が表示された
+# terraform output
 ```
 
 1. `Apply complete! Resources: 36 added, 0 changed, 0 destroyed.` と表示されることを確認します。3〜5 分かかります（CloudFront の作成に時間がかかります）。途中で、`allowed_emails` のアドレスに招待メールが届きます

@@ -4,23 +4,129 @@
 
 <!-- アカウント ID・メールアドレス・トークン・パスワード・画面の URL は書かないでください。`aws sts get-caller-identity` の `Arn` にはメールアドレスが含まれるので貼りません。終わらなかった STEP は、空欄のままでかまいません。 -->
 
-- STEP 3 の plan の最後の行：
+- STEP 3 の plan の最後の行：`Plan: 36 to add, 0 to change, 0 to destroy.`
+     - 厳密には、`terraform plan -out=day7.tfplan`の実行結果で、plan の最終行は以下だった。自分の AWS アカウント ID 等は伏字にしている。
+        ```
+        Changes to Outputs:
+        + api_gateway_url            = (known after apply)
+        + aws_account_id             = "xxxxxxxxx" 
+        + aws_region                 = "us-east-1"
+        + chat_api_endpoint          = (known after apply)
+        + chat_lambda_function_name  = "simplechat-chat"
+        + cloudfront_distribution_id = (known after apply)
+        + cloudfront_url             = (known after apply)
+        + model_id                   = "us.amazon.nova-lite-v1:0"
+        + user_pool_client_id        = (known after apply)
+        + user_pool_id               = (known after apply)
+        + website_bucket_name        = (known after apply)
+
+        ──────────────────────────────────────────────────────────────────────────────────────────
+
+        Saved the plan to: day7.tfplan
+
+        To perform exactly these actions, run the following command to apply:
+        terraform apply "day7.tfplan"
+        Releasing state lock. This may take a few moments...
+        ```
 - STEP 3 の plan のうち、`aws_lambda_function.chat` のブロック（`# aws_lambda_function.chat will be created` の行から、対応する `}` まで）：
+  ```text
+    # aws_lambda_function.chat will be created
+    + resource "aws_lambda_function" "chat" {
+        + architectures                  = (known after apply)
+        + arn                            = (known after apply)
+        + code_sha256                    = (known after apply)
+        + filename                       = "./.build/chat_lambda.zip"
+        + function_name                  = "simplechat-chat"
+        + handler                        = "index.lambda_handler"
+        + id                             = (known after apply)
+        + invoke_arn                     = (known after apply)
+        + last_modified                  = (known after apply)
+        + memory_size                    = 128
+        + package_type                   = "Zip"
+        + publish                        = false
+        + qualified_arn                  = (known after apply)
+        + qualified_invoke_arn           = (known after apply)
+        + region                         = "us-east-1"
+        + reserved_concurrent_executions = -1
+        + response_streaming_invoke_arn  = (known after apply)
+        + role                           = (known after apply)
+        + runtime                        = "python3.14"
+        + signing_job_arn                = (known after apply)
+        + signing_profile_version_arn    = (known after apply)
+        + skip_destroy                   = false
+        + source_code_hash               = "dmijghqu5TmwZNEG6/VlaFZspVyTW4AKMKVdpskkHcQ="
+        + source_code_size               = (known after apply)
+        + tags_all                       = {
+            + "Environment" = "Dev"
+            + "ManagedBy"   = "Terraform"
+            + "Project"     = "simplechat"
+          }
+        + timeout                        = 30
+        + version                        = (known after apply)
 
-```text
+        + environment {
+            + variables = {
+                + "MODEL_ID" = "us.amazon.nova-lite-v1:0"
+              }
+          }
 
-```
+        + ephemeral_storage (known after apply)
 
-- STEP 4 の apply の最後の行：
-- STEP 4 の `cloudfront_distribution_id`：
-- STEP 5 のログイン前の API の結果（`curl` の 1 行目）：
+        + logging_config (known after apply)
+
+        + tracing_config (known after apply)
+      }
+  ```
+
+- STEP 4 の apply の最後の行：`Apply complete! Resources: 36 added, 0 changed, 0 destroyed.`
+     - 厳密には、apply の最後の行は以下となった。自分の AWS アカウント ID やURL等は伏字にしている。
+      ```
+      Apply complete! Resources: 36 added, 0 changed, 0 destroyed.
+
+      Outputs:
+
+      api_gateway_url = "https://xxxxxxxxxxxxx.execute-api.us-east-1.amazonaws.com/prod/"
+      aws_account_id = "xxxxxxxxxxxxxx"
+      aws_region = "us-east-1"
+      chat_api_endpoint = "https://xxxxxxxxxxxxx.execute-api.us-east-1.amazonaws.com/prod/chat"
+      chat_lambda_function_name = "simplechat-chat"
+      cloudfront_distribution_id = "E6KIHRA4MXYXS"
+      cloudfront_url = "https://xxxxxxxxxxxxxx.cloudfront.net"
+      model_id = "us.amazon.nova-lite-v1:0"
+      user_pool_client_id = "xxxxxxxxxxxxxxxxxxxxxxxxxx"
+      user_pool_id = "us-east-1_FvdfJ1ez1"
+      website_bucket_name = "simplechat-web-xxxxxxxxxxxxxxxxxxxxxxxxxx"
+      ```
+- STEP 4 の `cloudfront_distribution_id`：`E6KIHRA4MXYXS`
+- STEP 5 のログイン前の API の結果（`curl` の 1 行目）：`HTTP/2 401` 
 - STEP 5 の Lambda のログ（STEP 5 の手順 7 のコマンドで表示された行）：
-
-```text
-
-```
+  ```text
+  (aie2026-exercises) vscode ➜ /workspaces/aie-exercises-2026/simplechat/terraform (lec07) $ aws logs tail "/aws/lambda/$(terraform output -raw chat_lambda_function_name)" --since 10m \
+    --filter-pattern '?"Using model" ?"Bedrock response" ?REPORT'
+  2026-12-02T13:13:17.864000+00:00 2026/12/02/[$LATEST]a3af5575d1c64777a1656a80d3dc511c Using model: us.amazon.nova-lite-v1:0
+  2026-12-02T13:13:20.838000+00:00 2026/12/02/[$LATEST]a3af5575d1c64777a1656a80d3dc511c Bedrock response: {"output": {"message": {"content": [{"text": "「Bedrock」は英語で「基盤」や「底岩」を意味する言葉です。具体的な意味合いは以下の通りです：\n\n1. **地質学**:\n   - **底岩**：地表の下に存在する固い岩盤のことを指します。これは土壌や堆積物の下にあり、地球の固体地殻の一部です。\n\n2. **転じて**:\n   - **基盤**：何かの根本的な基礎や土台を意味することもあります。例えば、ビジネスやプロジェクトにおいて、基盤となる重要な部分や、考え方の根底にある原則などを指します。\n\n3. **ソフトウェア**:\n   - **Microsoft Bedrock**：マイクロソフトの開発プラットフォームの一つで、主にエンタープライズアプリケーションの開発に使用されます。\n\n4. **ゲーム**:\n   - **Minecraft Bedrock Edition**：モジュラーブロックを使って様々な世界を作り上げるサンドボックスゲーム「Minecraft」のベッドロック版です。これは異なるプラットフォームでのクロスプレイをサポートするバージョンです。\n\nこれらの用途は、Bedrockが固体で安定した基盤を意味するという共通点を持っています。"}], "role": "assistant"}}, "stopReason": "end_turn", "usage": {"inputTokens": 3, "outputTokens": 261, "totalTokens": 264, "cacheReadInputTokenCount": 0, "cacheWriteInputTokenCount": 0}}
+  2026-12-02T13:13:20.845000+00:00 2026/12/02/[$LATEST]a3af5575d1c64777a1656a80d3dc511c REPORT RequestId: 2f9ecc7a-4394-478b-8798-fe1d6d4869b7       Duration: 4841.37 ms    Billed Duration: 5197 ms   Memory Size: 128 MB     Max Memory Used: 90 MB  Init Duration: 354.96 ms
+  2026-12-02T13:13:36.970000+00:00 2026/12/02/[$LATEST]a3af5575d1c64777a1656a80d3dc511c Using model: us.amazon.nova-lite-v1:0
+  2026-12-02T13:13:40.052000+00:00 2026/12/02/[$LATEST]a3af5575d1c64777a1656a80d3dc511c Bedrock response: {"output": {"message": {"content": [{"text": "AWS Bedrockは、Amazon Web Services (AWS) が提供する人工知能（AI）および機械学習（ML）サービスの一つです。具体的には、Bedrockは開発者がAI/MLモデルを構築、テスト、デプロイするためのプラットフォームを提供します。以下にAWS Bedrockの主要な特徴と機能を紹介します：\n\n1. **カスタムモデルの構築とデプロイ**：\n   - Bedrockは、開発者が独自のデータセットを使用してカスタムAIモデルを構築することをサポートします。これにより、特定の業界やアプリケーションに合わせてAIモデルをカスタマイズすることができます。\n\n2. **既存のAIモデルの利用**：\n   - Bedrockは、Amazonが提供する様々なAIモデルにアクセスできるようにします。これにより、開発者はすぐに利用可能な高度なAI機能を活用することができます。\n\n3. **スケーラビリティと柔軟性**：\n   - Bedrockは、様々なワークロードに対応できるよう設計されており、小規模なプロジェクトから大規模なエンタープライズアプリケーションまで、柔軟に対応します。\n\n4. **セキュリティとコンプライアンス**：\n   - AWSのセキュリティ基盤を利用しており、データの保護やコンプライアンス要件を満たすための機能が提供されます。\n\n5. **統合性**：\n   - Bedrockは、AWSの他のサービス（例：S3、Lambda、SageMakerなど）と統合され、開発者がより効率的にAIアプリケーションを構築できるようにします。\n\n6. **低コスト**：\n   - Bedrockは、従量課金制であり、使用するリソースに応じてコストがかかるため、開発者は必要なリソースのみを支払うことができます。\n\nAWS Bedrockは、開発者が効率的にAIモデルを作成し、それらをアプリケーションに統合するためのプラットフォームを提供し、AI技術の活用を促進することを目的としています。"}], "role": "assistant"}}, "stopReason": "end_turn", "usage": {"inputTokens": 273, "outputTokens": 418, "totalTokens": 691, "cacheReadInputTokenCount": 0, "cacheWriteInputTokenCount": 0}}
+  2026-12-02T13:13:40.064000+00:00 2026/12/02/[$LATEST]a3af5575d1c64777a1656a80d3dc511c REPORT RequestId: ab2b9859-61a4-4f60-9030-054851291fe1       Duration: 3094.61 ms    Billed Duration: 3095 ms   Memory Size: 128 MB     Max Memory Used: 90 MB
+  ```
 
 - 気づき・疑問：
+  - 招待メールが届かなかった。原因は、`terraform.tfvars` の `allowed_emails` に書いた自分のメールアドレスの打ち間違いだった。
+    - `terraform state list` には `aws_cognito_user.allowed[0]` があった。一方、正しいアドレスを指定して招待メールを送り直すと、`UserNotFoundException`（その利用者はいない）のエラーになった。
+    - `aws cognito-idp list-users` の状態は `FORCE_CHANGE_PASSWORD`（仮パスワードを発行したが、初回ログインがまだ）だった。
+    - 自分のアドレスと登録されたアドレスを比べると、記入ミスがあったことに気づいた。`terraform.tfvars` を直し、次のコマンドでデプロイし直すと解決した。
+
+      ```bash
+      # simplechat/terraform で実行する
+      # 変更の予告を作り、ファイルに保存する
+      terraform plan -out=day7.tfplan
+      # 保存した予告の通りに AWS へ反映する
+      terraform apply day7.tfplan
+      ```
+
+    - `allowed_emails` の検査が調べるのは、メールアドレスの形・例のままでないか・重複などである。実在する自分のアドレスかどうかまでは調べないので、`plan` も `apply` も成功した。
+  - AWS の操作に使う SSO のログインと、アプリの画面で使う Cognito のログインは、別のものだった。SSO にログインしていても、アプリ用の招待メールが必要である。
 
 ## 宿題
 
