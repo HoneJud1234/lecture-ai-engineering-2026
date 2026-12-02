@@ -27,3 +27,10 @@ lectures/*/.log/
 
 # Claude Code の個人用設定
 .claude/settings.local.json
+
+# 第8回: MLflow の記録（app/gate.py は .cache/mlflow/ に書く。オプションなしで mlflow server を起動したときの置き場所も除く）
+.cache/mlflow/
+mlflow.db
+mlruns/
+mlartifacts/
+
