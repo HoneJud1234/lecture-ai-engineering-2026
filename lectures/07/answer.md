@@ -132,11 +132,73 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
-- やったこと：
+- どこまで進んだか：基礎
+- やったこと：デプロイしたアプリの動作・公開範囲・構成を確かめ、推論の月額を試算した。
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
+  - 動作：ログインして2回質問し、ログで次のことを確かめた。
+    - モデルは、2回とも `us.amazon.nova-lite-v1:0` だった。根拠は次のとおり。
+      - 実行結果：ログの `Using model:` が、2回とも `us.amazon.nova-lite-v1:0` だった。
+      - 設定：`terraform.tfvars` の `model_id` に書いた値が、`lambda.tf` で Lambda の環境変数（プログラムに渡す設定値）`MODEL_ID` になる。`index.py` は、その値をログに出し、Bedrock を呼ぶときの `modelId` にも使う。
+
+      | 回 | 時刻（日本時間） | 入力トークン | 出力トークン | 実行時間 |
+      |---|---|---:|---:|---:|
+      | 1回目 | 2026-12-02 22:13:17 | 3 | 261 | 4841.37 ms |
+      | 2回目 | 2026-12-02 22:13:36 | 273 | 418 | 3094.61 ms |
+
+    - トークンは、AI が文章を扱うときの細かい単位である。時刻は、ログの `Using model` の行の時刻（UTC：世界の基準時刻）に9時間を足した。
+    - 2回目の入力が増えたのは、このアプリが前の質問と回答も一緒に送るためと考えられる。
+  - 公開範囲：
+    - 画面の URL は、知っている人なら誰でも開ける（CloudFront の設定から）。
+    - API（プログラムを呼び出す窓口）の `POST /chat` は、Cognito（ログインを担当するサービス）でログインした人だけが使える。ログインせずに呼ぶと `401`（認証エラー）になった。
+    - サインアップ（自分での利用者登録）は、誰もできない。`allow_admin_create_user_only = true`（管理者だけが利用者を作れる）にしているためである。
+    - ログインできるのは、`allowed_emails` に書いたアドレスから作られた利用者だけである。
+    - ログインしないと、アプリから AI に質問できない。
+  - 構成：`terraform state list` で確かめた。`data.` の行（Terraform が参照・計算した情報）を除くと36個で、apply の `36 added` と一致した。
+
+    | 役割 | AWS のサービス | 主なリソース（AWS に作った部品） |
+    |---|---|---|
+    | 画面の配信（CDN） | Amazon CloudFront | `aws_cloudfront_distribution.website` |
+    | 画面ファイルの保存 | Amazon S3 | `aws_s3_bucket.website`（置き場）、`aws_s3_object.index_html` など（ファイル） |
+    | 利用者の認証 | Amazon Cognito | `aws_cognito_user_pool.chatbot`（利用者の名簿）、`aws_cognito_user.allowed[0]`（利用者） |
+    | API の入口 | Amazon API Gateway | `aws_api_gateway_rest_api.chatbot`（入口）、`aws_api_gateway_authorizer.cognito`（ログインの確認） |
+    | アプリの処理 | AWS Lambda | `aws_lambda_function.chat` |
+    | 回答の生成 | Amazon Bedrock | モデルは AWS が用意するため一覧にない。呼ぶ許可は `aws_iam_role_policy.chat_lambda_bedrock` |
+    | ログ | Amazon CloudWatch Logs | `aws_cloudwatch_log_group.chat_lambda` |
+
+    - 画面は CloudFront が S3 のファイルを届ける。質問は、画面から API Gateway、Lambda、Bedrock の順に渡る。
+    - state（Terraform が作った物の記録）用の S3 バケットは、スクリプトで作ったため一覧にない。
+    
+  - 月額試算：推論（AI が回答を作る処理）は、月に約 1.80 ドル。
+    - 質問数の仮定：100人 × 1日10回 × 20日 = 20,000回。
+    - トークン数の仮定：上の2回の平均を使い、1回あたり入力138、出力339.5とした。
+    - 単価：Nova Lite は、100万トークンあたり入力0.06ドル、出力0.24ドル（地理的な地域間推論〔アメリカなど、同じ地理的範囲の複数の地域のどこかで処理する方法〕・スタンダードティア〔ティアは、処理の優先度などで分けたサービスと料金の区分〕、`us-east-1`）。[Amazon Bedrock の料金ページ](https://aws.amazon.com/bedrock/pricing/)（2026-12-03 参照）で確かめ、[AWS の価格データ](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock/current/us-east-1/index.json)（2026-12-01 発行）とも一致した。
+    - この単価を選んだ根拠：AWS 公式の [Nova Lite のページ](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)（2026-12-03 参照）に、`us.amazon.nova-lite-v1:0` は US の Geo inference ID（地理的な地域間推論で使う名前）とある。`us-east-1` から呼ぶと、バージニア北部・オハイオ・オレゴンのどこかで処理される。
+    - 計算：
+
+      ```text
+      入力：20,000 × 138   ÷ 1,000,000 × 0.06 = 0.1656 ドル
+      出力：20,000 × 339.5 ÷ 1,000,000 × 0.24 = 1.6296 ドル
+      合計：0.1656 + 1.6296 = 1.7952 ドル
+      ```
+
+    - 全部が2回目と同じ量（入力273、出力418）なら、約 2.33 ドルになる。会話が長くなると、入力の料金が増えやすい。
+    - 2回だけの測定なので、実際の平均とは違う可能性がある。
+    - Lambda・API Gateway・CloudFront・S3・CloudWatch Logs などの料金と、無料利用枠は含めていない。
+
 - AI ツールを使った箇所と、自分で確かめた範囲：
+  - AI（Claude Code）：用語と構成の説明、コードの設定の確認、価格データの取得と計算、この基礎の記録の文案に使った。
+  - 自分：画面での質問、ログ、ログイン前の `401`、`terraform state list` の結果、料金ページの Nova Lite の単価を確かめた。
+
 - 気づき・疑問：
+  - 1日目に演習のデプロイを実施して、次の日続きから実施しようとしたら、開発コンテナ内から、terraform state list でエラーが発生。認証情報がないと出た。原因は、SSO のログインが切れていたことだった。再ログインして解決した。
+  - 地域間推論（複数の地域のどこかで AI の処理をする仕組み）を使っていると判断した根拠は、次の3つである。
+    1. ログの `Using model:` は、`us.amazon.nova-lite-v1:0` だった。
+    2. `simplechat/lambda/index.py` は、ログに出した値と同じ `MODEL_ID` を、`modelId=MODEL_ID` として Bedrock に渡している。
+    3. AWS 公式の [Nova Lite のページ](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html)では、この名前は US の `Geo inference ID`（地理的な地域間推論で使う名前）である。
+  - `us.` という先頭の文字だけでは、根拠として足りない。AWS 公式の[推論プロファイル（どのモデルをどの地域で処理するかを決めた設定）の説明](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html)は、先頭の文字だけで処理する場所を判断しないよう注意している。
+  - Nova Lite と Nova 2 Lite は別のモデルだった。Nova 2 Lite のグローバルの単価で計算すると月に約17.80ドルになり、正しい試算の約10倍になる。モデル名と、表の見出しの両方を確かめる必要がある。
+  - 今回の試算では、料金の約9割が出力だった。出力の単価が入力の4倍で、平均のトークン数も出力の方が多かったためである。
+  - 疑問：2回の質問は、バージニア北部・オハイオ・オレゴンのどこで処理されたのか。今回のログでは分からない。
 
 ### 実装 の記録
 
