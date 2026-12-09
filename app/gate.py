@@ -34,7 +34,23 @@ EXPERIMENT = "lec08-gate"
 
 # 回答の中の出典「第N回・PDF p.N」。N（回）を取り出す
 CITATION = re.compile(r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*p\.?\s*\d+")
-CHECK_NAMES = {"citation": "出典", "searched": "検索", "no_search_error": "検索エラーなし", "expected_lecture": "根拠の回"}
+# CITATION と同じ出典に当たり、回に加えてページも取り出す正規表現
+# 2つ目以降のページ（例: 第2回・PDF p.51, 52 の 52）も、ページを書いた部分に含める（例: [('2', 'p.51, 52')]）
+CITED_PAGES = re.compile(r"第\s*(\d+)\s*回\s*[・･、,]?\s*PDF\s*(p\.?\s*\d+(?:\s*[,、]\s*(?:p\.?\s*)?\d+)*)")
+# CHECK_NAMES（ルールの表示名の対応表）: キーはルール名（check_answer が返す辞書のキー）、値はゲートの表示に出す名前
+CHECK_NAMES = {
+    # 回答に出典（例: 第2回・PDF p.52）が1つ以上あるか
+    "citation": "出典",
+    # 検索ツール（search_materials）を呼んだか
+    "searched": "検索",
+    # 検索でエラーが起きなかったか
+    "no_search_error": "検索エラーなし",
+    # 出典の回に、その質問で根拠にすべき回（例: 第2回）が入っているか
+    "expected_lecture": "根拠の回",
+    # 出典のページが、すべて検索で取得したページに含まれるか（宿題・実装で足したルール）
+    "cited_pages_retrieved": "出典のページ",
+}
+
 
 # 答えを決めるもの（モデル・指示・参照データ・行動・物差し）と、run に記録する項目の対応
 CATEGORIES = {
@@ -150,6 +166,28 @@ def stage0(current: dict, baseline: dict | None) -> bool:
 
 
 # ---------------------------------------------------------------- 段階1
+def cited_pages(answer: str) -> set[tuple[int, int]]:
+    """
+    出典ページの取り出し関数
+        回答の出典から (回, ページ) の集合を取り出す
+
+    Args:
+        answer: モデルの回答。
+
+    Returns:
+        出典に書かれた (回, ページ) の集合。例: {(2, 51), (2, 52)}
+    """
+    # 取り出した (回, ページ) を入れる集合
+    pages = set()
+    # 出典ごとに、回の番号とページの並びの文字列を受け取る
+    for lecture, page_list in CITED_PAGES.findall(answer):
+        # ページの並びから、数字だけを順に取り出す
+        for page in re.findall(r"\d+", page_list):
+            # 回とページを整数にして、組で入れる
+            pages.add((int(lecture), int(page)))
+    return pages
+
+
 def check_answer(answer: str, called: list[str], search_errors: list[str], expect_lecture: int,
                  retrieved: set[tuple[int, int]]) -> dict:
     """ルールで判定する。どれも LLM を呼ばずに決まる。
@@ -163,6 +201,9 @@ def check_answer(answer: str, called: list[str], search_errors: list[str], expec
         "searched": "search_materials" in called,
         "no_search_error": not search_errors,
         "expected_lecture": expect_lecture in cited,
+        # 回答に書いたページが、すべて検索で取得したページに含まれるか
+        # cited_pages（出典ページの取り出し関数）
+        "cited_pages_retrieved": cited_pages(answer).issubset(retrieved),
     }
 
 
