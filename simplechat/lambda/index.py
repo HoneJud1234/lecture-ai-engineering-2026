@@ -3,10 +3,6 @@ import json
 import os
 import boto3
 import re  # 正規表現モジュールをインポート
-# HTTP の失敗（400 など）を受け取る
-import urllib.error
-# HTTP の要求を送る
-import urllib.request
 from datetime import datetime, timedelta, timezone
 from botocore.config import Config
 from botocore.exceptions import ClientError
@@ -87,105 +83,6 @@ def invoke_bedrock(**kwargs):
             print("Switching to the shared Bedrock role (temporary, for lecture 7):", SHARED_BEDROCK_ROLE_ARN)
             use_shared_bedrock = True
     return get_shared_bedrock_client().invoke_model(**kwargs)
-
-
-# Gemini API の URL（{model} にモデル名が入る）
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-# Secrets Manager から読んだ API キー（毎回読まないよう、Lambda が動いている間は使い回す）
-gemini_api_key = None
-
-
-def get_gemini_api_key():
-    """
-    Gemini の API キーの読み出し関数
-
-    Gemini の API キーを Secrets Manager から読み、2 回目からは読んだ値を使い回す
-
-    Returns:
-        str: Gemini の API キー
-    """
-    global gemini_api_key
-    # まだ読んでいない場合
-    if gemini_api_key is None:
-        # Lambda の実行ロールの権限で Secrets Manager のクライアントを作る
-        secrets_client = boto3.client("secretsmanager")
-        # 環境変数 GEMINI_API_KEY_SECRET_ARN の ARN でシークレットを読む
-        secret = secrets_client.get_secret_value(SecretId=os.environ["GEMINI_API_KEY_SECRET_ARN"])
-        # SecretString にキーの文字列がそのまま入っている
-        gemini_api_key = secret["SecretString"]
-    return gemini_api_key
-
-
-def invoke_gemini(messages):
-    """
-    Gemini の呼び出し関数
-
-    会話を Gemini API の generateContent に送り、回答の文章を返す
-
-    Args:
-        messages (list[dict]): role（user か assistant）と content（文字列）を持つ会話。
-            例: [{"role": "user", "content": "桃太郎の話を3行で教えて"}]
-
-    Returns:
-        str: モデルの回答の文章
-
-    Raises:
-        Exception: HTTP エラー、接続できない、回答が空のとき
-    """
-    # 画面の形（role と content）を Gemini の形（role と parts）に変える
-    contents = []
-    for msg in messages:
-        # assistant の発言の場合
-        if msg["role"] == "assistant":
-            # Gemini ではモデルの発言の役割を model と呼ぶ
-            role = "model"
-        # user の発言の場合
-        else:
-            role = "user"
-        contents.append({"role": role, "parts": [{"text": msg["content"]}]})
-
-    # Gemini に送る JSON（生成の設定は今の Bedrock の値にそろえる）
-    payload = {
-        "contents": contents,
-        "generationConfig": {"maxOutputTokens": 512, "temperature": 0.7, "topP": 0.9},
-    }
-    # Gemini の API キーの読み出し関数（get_gemini_api_key）を呼び出し、Secrets Manager のキーを受け取って、
-    # POST の要求を組み立てる（API キーはヘッダーに入れ、URL には入れない）
-    request = urllib.request.Request(
-        GEMINI_URL.format(model=MODEL_ID),
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json", "x-goog-api-key": get_gemini_api_key()},
-        method="POST",
-    )
-    try:
-        # API Gateway の 29 秒より前に諦めるよう、25 秒で打ち切って送る
-        with urllib.request.urlopen(request, timeout=25) as response:
-            # 応答の JSON を辞書に変える
-            body = json.loads(response.read())
-    # HTTP の状態コードが失敗（400・403・404・429 など）の場合
-    except urllib.error.HTTPError as error:
-        # 状態コードと、Gemini が返したエラーの status だけを残す（キーはログに書かない）
-        try:
-            status = json.loads(error.read()).get("error", {}).get("status", "")
-        # エラーの本文が JSON でない場合
-        except ValueError:
-            status = ""
-        raise Exception(f"Gemini HTTP error: {error.code} {status}") from None
-    # 接続できない・時間切れの場合
-    except (urllib.error.URLError, TimeoutError) as error:
-        raise Exception(f"Gemini connection error: {error}") from None
-
-    # トークン数と終了の理由をログに書く（回答が空のときの手がかりにする）
-    candidates = body.get("candidates") or [{}]
-    print("Gemini usage:", json.dumps(body.get("usageMetadata", {})),
-          "finishReason:", candidates[0].get("finishReason"))
-    # 最初の候補の parts から、文章をつないで取り出す
-    parts = candidates[0].get("content", {}).get("parts", [])
-    content = "".join(part.get("text", "") for part in parts)
-    # 回答が空の場合
-    if not content:
-        raise Exception("No response content from the model")
-    return content
 
 # 1 回のリクエストで受け付ける量の上限（Bedrock の料金が増えすぎないようにする）
 MAX_MESSAGE_CHARS = 4000     # 1 つのメッセージの文字数
@@ -276,10 +173,52 @@ def lambda_handler(event, context):
             "content": message
         })
 
-        # Gemini の呼び出し関数（invoke_gemini）を呼び出し、会話全体（例: [{"role": "user", "content": "桃太郎の話を3行で教えて"}]）を渡して、回答の文章を受け取る
-        assistant_response = invoke_gemini(messages)
-        # 回答の文字数だけをログに書く（本文やキーは書かない）
-        print("Gemini response length:", len(assistant_response))
+        # Nova Liteモデル用のリクエストペイロードを構築
+        # 会話履歴を含める
+        bedrock_messages = []
+        for msg in messages:
+            if msg["role"] == "user":
+                bedrock_messages.append({
+                    "role": "user",
+                    "content": [{"text": msg["content"]}]
+                })
+            elif msg["role"] == "assistant":
+                bedrock_messages.append({
+                    "role": "assistant",
+                    "content": [{"text": msg["content"]}]
+                })
+
+        # invoke_model用のリクエストペイロード
+        request_payload = {
+            "messages": bedrock_messages,
+            "inferenceConfig": {
+                "maxTokens": 512,
+                "stopSequences": [],
+                "temperature": 0.7,
+                "topP": 0.9
+            }
+        }
+
+        # ensure_ascii=False：日本語を \uXXXX ではなく、読める文字のままログに書く
+        print("Calling Bedrock invoke_model API with payload:", json.dumps(request_payload, ensure_ascii=False))
+
+        # invoke_model APIを呼び出し（自分のアカウントで使えないときは、共有の Bedrock を使う）
+        response = invoke_bedrock(
+            modelId=MODEL_ID,
+            body=json.dumps(request_payload),
+            contentType="application/json"
+        )
+
+        # レスポンスを解析
+        response_body = json.loads(response['body'].read())
+        print("Bedrock response:", json.dumps(response_body, default=str, ensure_ascii=False))
+
+        # 応答の検証
+        if not response_body.get('output') or not response_body['output'].get('message') or not response_body['output']['message'].get('content'):
+            raise Exception("No response content from the model")
+
+        # アシスタントの応答を取得
+        assistant_response = response_body['output']['message']['content'][0]['text']
 
         # アシスタントの応答を会話履歴に追加
         messages.append({
