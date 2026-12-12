@@ -285,16 +285,488 @@
 
   - Lambda の設定が Nova Lite に戻り、Terraform の構成と AWS の実物に差分がないことを確認した。復旧後のアプリ動作確認も実施した。
 
-### 発展1 の記録
+### 発展1A の記録
 
 <!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
 
-- 接続先と、使ったモデル：
+- 接続先と、使ったモデル：Google の Gemini API（`generativelanguage.googleapis.com`）、モデルは `gemini-3.5-flash-lite`（応答の `modelVersion` も `gemini-3.5-flash-lite`）。
 - API の仕様（認証・リクエストとレスポンスの形）：
+  - 開発コンテナから curl で 1 回送り、`HTTP 200` で回答が返った。
+
+    ```bash
+    curl -s "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent" \
+        -H "x-goog-api-key: $GEMINI_API_KEY" \
+        -H "Content-Type: application/json" \
+        -d '{"contents":[{"role":"user","parts":[{"text":"桃太郎の話を3行で教えて"}]}]}'
+    ```
+
+    ```json
+    {
+      "candidates": [
+        {
+          "content": {
+            "parts": [
+              {
+                "text": "おばあさんが川から拾った桃から生まれた桃太郎が、…（3 行の回答）",
+                "thoughtSignature": "EqQBCqEB…（省略）"
+              }
+            ],
+            "role": "model"
+          },
+          "finishReason": "STOP",
+          "index": 0
+        }
+      ],
+      "usageMetadata": {
+        "promptTokenCount": 9,
+        "candidatesTokenCount": 82,
+        "totalTokenCount": 91,
+        "promptTokensDetails": [{ "modality": "TEXT", "tokenCount": 9 }],
+        "serviceTier": "standard"
+      },
+      "modelVersion": "gemini-3.5-flash-lite",
+      "responseId": "…（省略）"
+    }
+    ```
+
+  - 接続：`POST https://generativelanguage.googleapis.com/v1beta/models/<モデル名>:generateContent`。モデル名は URL のパスに入る（Bedrock は `modelId` の引数）。
+  - 認証：ヘッダー `x-goog-api-key` に API キーを入れる（Bedrock は Lambda の実行ロールの IAM の権限）。
+  - リクエスト：会話は `contents` の配列、1 つの発言は `{"role": "user", "parts": [{"text": ...}]}`。Bedrock の `messages`・`content` にあたる。
+  - レスポンス：回答の文章は `candidates[0].content.parts[0].text`、回答した側の役割は `model`（Bedrock は `assistant`）。止まった理由は `finishReason`（`STOP` は最後まで答えたこと）。トークン数は `usageMetadata`（入力 9・出力 82・合計 91）。
+  - `thoughtSignature`（思考の署名）は、モデルの内部の推論を暗号化したもの（[Google AI Studio のドキュメント「Thought signatures」](https://aistudio.google.com/docs/thought-signatures)。Google の公式ドキュメント）。課題文の表には無い項目で、回答の文章ではないので、Lambda では読まない。
+  - コードの差分（`git diff simplechat/`）。`index.py` に、Secrets Manager からキーを読む `get_gemini_api_key` と、Gemini を呼ぶ `invoke_gemini` を足し、`lambda_handler` の Bedrock を呼ぶ部分を `invoke_gemini` の呼び出しに差し替えた。`lambda.tf` と `variables.tf` には、シークレットを読む権限と ARN を渡す設定を足した。plan には `source_code_hash` が変わったことしか出ないので、何を変えたかをここに残す。キー・アカウント ID は含まれていない。
+
+    ```diff
+    diff --git a/simplechat/lambda/index.py b/simplechat/lambda/index.py
+    index c8cc79a..4a5a668 100644
+    --- a/simplechat/lambda/index.py
+    +++ b/simplechat/lambda/index.py
+    @@ -3,6 +3,10 @@ import json
+     import os
+     import boto3
+     import re  # 正規表現モジュールをインポート
+    +# HTTP の失敗（400 など）を受け取る
+    +import urllib.error
+    +# HTTP の要求を送る
+    +import urllib.request
+     from datetime import datetime, timedelta, timezone
+     from botocore.config import Config
+     from botocore.exceptions import ClientError
+    @@ -84,6 +88,105 @@ def invoke_bedrock(**kwargs):
+                 use_shared_bedrock = True
+         return get_shared_bedrock_client().invoke_model(**kwargs)
+     
+    +
+    +# Gemini API の URL（{model} にモデル名が入る）
+    +GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    +# Secrets Manager から読んだ API キー（毎回読まないよう、Lambda が動いている間は使い回す）
+    +gemini_api_key = None
+    +
+    +
+    +def get_gemini_api_key():
+    +    """
+    +    Gemini の API キーの読み出し関数
+    +
+    +    Gemini の API キーを Secrets Manager から読み、2 回目からは読んだ値を使い回す
+    +
+    +    Returns:
+    +        str: Gemini の API キー
+    +    """
+    +    global gemini_api_key
+    +    # まだ読んでいない場合
+    +    if gemini_api_key is None:
+    +        # Lambda の実行ロールの権限で Secrets Manager のクライアントを作る
+    +        secrets_client = boto3.client("secretsmanager")
+    +        # 環境変数 GEMINI_API_KEY_SECRET_ARN の ARN でシークレットを読む
+    +        secret = secrets_client.get_secret_value(SecretId=os.environ["GEMINI_API_KEY_SECRET_ARN"])
+    +        # SecretString にキーの文字列がそのまま入っている
+    +        gemini_api_key = secret["SecretString"]
+    +    return gemini_api_key
+    +
+    +
+    +def invoke_gemini(messages):
+    +    """
+    +    Gemini の呼び出し関数
+    +
+    +    会話を Gemini API の generateContent に送り、回答の文章を返す
+    +
+    +    Args:
+    +        messages (list[dict]): role（user か assistant）と content（文字列）を持つ会話。
+    +            例: [{"role": "user", "content": "桃太郎の話を3行で教えて"}]
+    +
+    +    Returns:
+    +        str: モデルの回答の文章
+    +
+    +    Raises:
+    +        Exception: HTTP エラー、接続できない、回答が空のとき
+    +    """
+    +    # 画面の形（role と content）を Gemini の形（role と parts）に変える
+    +    contents = []
+    +    for msg in messages:
+    +        # assistant の発言の場合
+    +        if msg["role"] == "assistant":
+    +            # Gemini ではモデルの発言の役割を model と呼ぶ
+    +            role = "model"
+    +        # user の発言の場合
+    +        else:
+    +            role = "user"
+    +        contents.append({"role": role, "parts": [{"text": msg["content"]}]})
+    +
+    +    # Gemini に送る JSON（生成の設定は今の Bedrock の値にそろえる）
+    +    payload = {
+    +        "contents": contents,
+    +        "generationConfig": {"maxOutputTokens": 512, "temperature": 0.7, "topP": 0.9},
+    +    }
+    +    # Gemini の API キーの読み出し関数（get_gemini_api_key）を呼び出し、Secrets Manager のキーを受け取って、
+    +    # POST の要求を組み立てる（API キーはヘッダーに入れ、URL には入れない）
+    +    request = urllib.request.Request(
+    +        GEMINI_URL.format(model=MODEL_ID),
+    +        data=json.dumps(payload).encode("utf-8"),
+    +        headers={"Content-Type": "application/json", "x-goog-api-key": get_gemini_api_key()},
+    +        method="POST",
+    +    )
+    +    try:
+    +        # API Gateway の 29 秒より前に諦めるよう、25 秒で打ち切って送る
+    +        with urllib.request.urlopen(request, timeout=25) as response:
+    +            # 応答の JSON を辞書に変える
+    +            body = json.loads(response.read())
+    +    # HTTP の状態コードが失敗（400・403・404・429 など）の場合
+    +    except urllib.error.HTTPError as error:
+    +        # 状態コードと、Gemini が返したエラーの status だけを残す（キーはログに書かない）
+    +        try:
+    +            status = json.loads(error.read()).get("error", {}).get("status", "")
+    +        # エラーの本文が JSON でない場合
+    +        except ValueError:
+    +            status = ""
+    +        raise Exception(f"Gemini HTTP error: {error.code} {status}") from None
+    +    # 接続できない・時間切れの場合
+    +    except (urllib.error.URLError, TimeoutError) as error:
+    +        raise Exception(f"Gemini connection error: {error}") from None
+    +
+    +    # トークン数と終了の理由をログに書く（回答が空のときの手がかりにする）
+    +    candidates = body.get("candidates") or [{}]
+    +    print("Gemini usage:", json.dumps(body.get("usageMetadata", {})),
+    +          "finishReason:", candidates[0].get("finishReason"))
+    +    # 最初の候補の parts から、文章をつないで取り出す
+    +    parts = candidates[0].get("content", {}).get("parts", [])
+    +    content = "".join(part.get("text", "") for part in parts)
+    +    # 回答が空の場合
+    +    if not content:
+    +        raise Exception("No response content from the model")
+    +    return content
+    +
+     # 1 回のリクエストで受け付ける量の上限（Bedrock の料金が増えすぎないようにする）
+     MAX_MESSAGE_CHARS = 4000     # 1 つのメッセージの文字数
+     MAX_HISTORY_MESSAGES = 20    # モデルに送る会話の履歴の数（古いものから捨てる）
+    @@ -173,52 +276,10 @@ def lambda_handler(event, context):
+                 "content": message
+             })
+     
+    -        # Nova Liteモデル用のリクエストペイロードを構築
+    -        # 会話履歴を含める
+    -        bedrock_messages = []
+    -        for msg in messages:
+    -            if msg["role"] == "user":
+    -                bedrock_messages.append({
+    -                    "role": "user",
+    -                    "content": [{"text": msg["content"]}]
+    -                })
+    -            elif msg["role"] == "assistant":
+    -                bedrock_messages.append({
+    -                    "role": "assistant",
+    -                    "content": [{"text": msg["content"]}]
+    -                })
+    -
+    -        # invoke_model用のリクエストペイロード
+    -        request_payload = {
+    -            "messages": bedrock_messages,
+    -            "inferenceConfig": {
+    -                "maxTokens": 512,
+    -                "stopSequences": [],
+    -                "temperature": 0.7,
+    -                "topP": 0.9
+    -            }
+    -        }
+    -
+    -        # ensure_ascii=False：日本語を \uXXXX ではなく、読める文字のままログに書く
+    -        print("Calling Bedrock invoke_model API with payload:", json.dumps(request_payload, ensure_ascii=False))
+    -
+    -        # invoke_model APIを呼び出し（自分のアカウントで使えないときは、共有の Bedrock を使う）
+    -        response = invoke_bedrock(
+    -            modelId=MODEL_ID,
+    -            body=json.dumps(request_payload),
+    -            contentType="application/json"
+    -        )
+    -
+    -        # レスポンスを解析
+    -        response_body = json.loads(response['body'].read())
+    -        print("Bedrock response:", json.dumps(response_body, default=str, ensure_ascii=False))
+    -
+    -        # 応答の検証
+    -        if not response_body.get('output') or not response_body['output'].get('message') or not response_body['output']['message'].get('content'):
+    -            raise Exception("No response content from the model")
+    -
+    -        # アシスタントの応答を取得
+    -        assistant_response = response_body['output']['message']['content'][0]['text']
+    +        # Gemini の呼び出し関数（invoke_gemini）を呼び出し、会話全体（例: [{"role": "user", "content": "桃太郎の話を3行で教えて"}]）を渡して、回答の文章を受け取る
+    +        assistant_response = invoke_gemini(messages)
+    +        # 回答の文字数だけをログに書く（本文やキーは書かない）
+    +        print("Gemini response length:", len(assistant_response))
+     
+             # アシスタントの応答を会話履歴に追加
+             messages.append({
+    diff --git a/simplechat/terraform/lambda.tf b/simplechat/terraform/lambda.tf
+    index 3d4e8a9..f733f91 100644
+    --- a/simplechat/terraform/lambda.tf
+    +++ b/simplechat/terraform/lambda.tf
+    @@ -54,6 +54,26 @@ resource "aws_iam_role_policy" "chat_lambda_bedrock" {
+       policy = data.aws_iam_policy_document.chat_lambda_bedrock.json
+     }
+     
+    +# Secrets Manager の Gemini の API キーを名前で探す（ARN などだけを読み、キーの値は state に入らない）
+    +data "aws_secretsmanager_secret" "gemini_api_key" {
+    +  name = var.gemini_api_key_secret_name
+    +}
+    +
+    +# このシークレット 1 件だけを読む権限
+    +data "aws_iam_policy_document" "chat_lambda_gemini_secret" {
+    +  statement {
+    +    actions   = ["secretsmanager:GetSecretValue"]
+    +    resources = [data.aws_secretsmanager_secret.gemini_api_key.arn]
+    +  }
+    +}
+    +
+    +# 上の権限を、Lambda の実行ロールに付ける
+    +resource "aws_iam_role_policy" "chat_lambda_gemini_secret" {
+    +  name   = "gemini-secret-read"
+    +  role   = aws_iam_role.chat_lambda.id
+    +  policy = data.aws_iam_policy_document.chat_lambda_gemini_secret.json
+    +}
+    +
+     # ロググループを Terraform で管理し、保持期間を設定する。
+     # （Lambda 任せで自動作成させると、terraform destroy 後もログが残る）
+     resource "aws_cloudwatch_log_group" "chat_lambda" {
+    @@ -85,12 +105,15 @@ resource "aws_lambda_function" "chat" {
+         variables = {
+           MODEL_ID                = var.model_id
+           SHARED_BEDROCK_ROLE_ARN = var.shared_bedrock_role_arn
+    +      # Gemini の API キーを入れたシークレットの ARN（キーの値そのものは渡さない）
+    +      GEMINI_API_KEY_SECRET_ARN = data.aws_secretsmanager_secret.gemini_api_key.arn
+         }
+       }
+     
+       depends_on = [
+         aws_iam_role_policy_attachment.chat_lambda_basic,
+         aws_iam_role_policy.chat_lambda_bedrock,
+    +    aws_iam_role_policy.chat_lambda_gemini_secret,
+         aws_cloudwatch_log_group.chat_lambda,
+       ]
+     }
+    diff --git a/simplechat/terraform/variables.tf b/simplechat/terraform/variables.tf
+    index 5ec5715..26c96a9 100644
+    --- a/simplechat/terraform/variables.tf
+    +++ b/simplechat/terraform/variables.tf
+    @@ -71,3 +71,10 @@ variable "log_retention_days" {
+       type        = number
+       default     = 7
+     }
+    +
+    +# Gemini の API キーを入れたシークレットの名前（キーの値ではない）
+    +variable "gemini_api_key_secret_name" {
+    +  description = "Gemini の API キーを入れた Secrets Manager のシークレット名"
+    +  type        = string
+    +  default     = "simplechat/gemini-api-key"
+    +}
+    ```
+
 - API キーの渡し方：
+  - Google AI Studio のキーを、開発コンテナのシェルの変数に `read -rsp`（入力を画面に出さずに読む Bash の命令）で入れ、curl で使えることを確かめてから、同じ変数から AWS Secrets Manager のシークレット `simplechat/gemini-api-key`（`us-east-1`）に保存した。保存したあと、変数は `unset` で消した。キーを置き続ける場所は、Secrets Manager だけである。
+  - シークレットは、前に AWS コンソールで作っていたので、`put-secret-value` で値を入れ替えた。今の版（`AWSCURRENT`）が、curl で確かめたキーになった。
+
+    ```text
+    {
+        "ARN": "arn:aws:secretsmanager:us-east-1:<アカウントID>:secret:simplechat/gemini-api-key-r6DyGO",
+        "Name": "simplechat/gemini-api-key",
+        "VersionId": "d7696ef1-926e-4ce5-b1a7-afa9f226bde2",
+        "VersionStages": [
+            "AWSCURRENT"
+        ]
+    }
+    ```
+
+  - 自分のロールでは値を読めない（下の「観測した失敗」）。値を読むのは Lambda だけにした。`lambda.tf` で、シークレットを名前から探し（`data "aws_secretsmanager_secret"`。名前は `variables.tf` の変数 `gemini_api_key_secret_name` で渡す）、Lambda の実行ロールに、このシークレット 1 件だけを読む `secretsmanager:GetSecretValue` の権限を付けた。Lambda には、シークレットの ARN だけを環境変数 `GEMINI_API_KEY_SECRET_ARN` で渡し、キーの値は Terraform の変数・state・Git に入れていない。
+  - `terraform plan` で、権限が 1 件だけ足され、環境変数には ARN だけが入り、キーの値がどこにも出ないことを確かめた（`terraform show` の出力から抜き出し、アカウント ID を伏せた）。
+
+    ```text
+      # aws_iam_role_policy.chat_lambda_gemini_secret will be created
+      + resource "aws_iam_role_policy" "chat_lambda_gemini_secret" {
+          + name        = "gemini-secret-read"
+          + policy      = jsonencode(
+                {
+                  + Statement = [
+                      + {
+                          + Action   = "secretsmanager:GetSecretValue"
+                          + Effect   = "Allow"
+                          + Resource = "arn:aws:secretsmanager:us-east-1:<アカウントID>:secret:simplechat/gemini-api-key-r6DyGO"
+                        },
+                    ]
+                  + Version   = "2012-10-17"
+                }
+            )
+          + role        = "simplechat-chat-lambda-role"
+        }
+
+      # aws_lambda_function.chat will be updated in-place
+          ~ environment {
+              ~ variables = {
+                  + "GEMINI_API_KEY_SECRET_ARN" = "arn:aws:secretsmanager:us-east-1:<アカウントID>:secret:simplechat/gemini-api-key-r6DyGO"
+                  ~ "MODEL_ID"                  = "us.amazon.nova-lite-v1:0" -> "gemini-3.5-flash-lite"
+                    # (1 unchanged element hidden)
+                }
+            }
+
+    Plan: 1 to add, 1 to change, 0 to destroy.
+    ```
+
 - 観測した失敗と、その原因・修正の根拠：
+  - キーのヘッダー（`x-goog-api-key`）を付けずに同じ質問を送ると、`403 PERMISSION_DENIED` が返った（手順7）。
+
+    ```json
+    {
+      "error": {
+        "code": 403,
+        "message": "Permission denied on the service.",
+        "status": "PERMISSION_DENIED",
+        "details": [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            "reason": "ACCESS_DENIED",
+            "domain": "googleapis.com",
+            "metadata": { "service": "generativelanguage.googleapis.com" }
+          },
+          {
+            "@type": "type.googleapis.com/google.rpc.LocalizedMessage",
+            "locale": "en-US",
+            "message": "Permission denied on the service."
+          }
+        ]
+      }
+    }
+    ```
+
+    - 原因：認証の情報が無い要求なので、Gemini API がサービスの利用を拒んだ。課題文の表の「認証：ヘッダー・キー・権限 → 401、403」に当たる。
+    - 401（認証されていない）ではなく 403（権限が無い）が返った。キーが間違っているときは 400 `API key not valid` になるので、状態コードで「キーが無い」と「キーが違う」を見分けられる。
+    - 修正の根拠：手順6 で、同じ要求に `x-goog-api-key` を付けると `HTTP 200` で回答が返った。Lambda でも、このヘッダーにキーを入れて送る。
+  - 自分のロールでは、シークレットの値を読めなかった。保存したキーを `get-secret-value` で読み出そうとしたら、`AccessDeniedException`（権限が無いために拒まれたことを表すエラー）になった。
+
+    ```text
+    aws: [ERROR]: An error occurred (AccessDeniedException) when calling the GetSecretValue operation: User: arn:aws:sts::<アカウントID>:assumed-role/AWSReservedSSO_Student_.../<メールアドレス> is not authorized to perform: secretsmanager:GetSecretValue on resource: simplechat/gemini-api-key because no identity-based policy allows the secretsmanager:GetSecretValue action
+    0
+    空白なし
+    ```
+
+    - 原因：講座から配られた SSO のロール（`AWSReservedSSO_Student_...`）に付いたアイデンティティベースのポリシー（ロールに付ける許可）に、`secretsmanager:GetSecretValue` の許可が無い。エラーの最後の "because no identity-based policy allows" が、このことを示している。
+    - シークレットを作ることはできたので、配られたロールは「保存はできるが、値は読めない」権限になっている。
+    - 変数が空のまま次の行が動いたので、文字数は `0` になった。`空白なし` は、空の値に空白が無いという意味で、キーが正しいことを表していない。
+    - 対処：開発コンテナで試すときは、シークレットから読まず、キーを `read -rsp` でシェルの変数に入れて curl で使う。課題文の手順（変数のキーで curl → 同じ変数から create-secret）と同じ形である。Lambda は、手順11 で実行ロールに `GetSecretValue` の許可を付けるので、自分のロールで読めなくてもシークレットを読める。
 - 動作の結果（Lambda のログなど）：
+  - `terraform apply` で、権限の追加と Lambda の更新を反映した。
+
+    ```text
+    Apply complete! Resources: 1 added, 1 changed, 0 destroyed.
+    ```
+
+  - 画面から、新しい会話で続けて 2 回質問した。2 回目は「その2つ」とだけ書き、前の会話がないと答えられない質問にした。
+    - 1 回目：「AWS IAMのロールに付ける信頼ポリシーと権限ポリシーの違いを、アイデンティティベースとリソースベースのどちらに当たるかに触れて2文で説明してください。」→ 信頼ポリシーはリソースベースで、ロールを誰が引き受けられるかを定める。権限ポリシーはアイデンティティベースで、ロールが何をできるかを定める、という 2 文が返った。
+    - 2 回目：「その2つのうち、LambdaがSecrets Managerのシークレットを読む許可を書くのはどちらですか。ポリシーの名前だけ答えてください」→「権限ポリシー」と返った。前の会話が Gemini に届いている（`assistant` を `model` に変えて送れている）。
+    - 画面には、Gemini が太字の印に使った `**` がそのまま表示された。画面が Markdown を太字に変えずに表示するためで、動作には関係しない。
+  - Lambda のログ（`aws logs tail` で、モデル・使用量・回答の文字数・エラー・実行時間の行だけを表示）：
+
+    ```text
+    2026-12-12T09:03:57.864000+00:00 2026/12/12/[$LATEST]46559a6149d046f282723489ce4a2b9b Using model: gemini-3.5-flash-lite
+    2026-12-12T09:03:59.294000+00:00 2026/12/12/[$LATEST]46559a6149d046f282723489ce4a2b9b Gemini usage: {"promptTokenCount": 40, "candidatesTokenCount": 75, "totalTokenCount": 115, "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 40}], "serviceTier": "standard"} finishReason: STOP
+    2026-12-12T09:03:59.294000+00:00 2026/12/12/[$LATEST]46559a6149d046f282723489ce4a2b9b Gemini response length: 155
+    2026-12-12T09:03:59.296000+00:00 2026/12/12/[$LATEST]46559a6149d046f282723489ce4a2b9b REPORT RequestId: f7578aca-b8f6-4b53-9909-31f567031dd2  Duration: 3216.10 ms    Billed Duration: 3589 ms      Memory Size: 128 MB     Max Memory Used: 92 MB  Init Duration: 372.83 ms
+    2026-12-12T09:04:20.455000+00:00 2026/12/12/[$LATEST]46559a6149d046f282723489ce4a2b9b Using model: gemini-3.5-flash-lite
+    2026-12-12T09:04:20.852000+00:00 2026/12/12/[$LATEST]46559a6149d046f282723489ce4a2b9b Gemini usage: {"promptTokenCount": 144, "candidatesTokenCount": 3, "totalTokenCount": 147, "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 144}], "serviceTier": "standard"} finishReason: STOP
+    2026-12-12T09:04:20.852000+00:00 2026/12/12/[$LATEST]46559a6149d046f282723489ce4a2b9b Gemini response length: 6
+    2026-12-12T09:04:20.853000+00:00 2026/12/12/[$LATEST]46559a6149d046f282723489ce4a2b9b REPORT RequestId: 5c9aff92-fd96-4858-b70b-ae5dc0582d01  Duration: 397.81 ms     Billed Duration: 398 ms       Memory Size: 128 MB     Max Memory Used: 92 MB
+    ```
+
+    | 回 | モデル | 入力トークン | 出力トークン | `finishReason` | `Duration` | `Init Duration` |
+    |---|---|---:|---:|---|---:|---|
+    | 1 | `gemini-3.5-flash-lite` | 40 | 75 | `STOP` | 3216.10 ms | 372.83 ms |
+    | 2 | `gemini-3.5-flash-lite` | 144 | 3 | `STOP` | 397.81 ms | ログに表示なし |
+
+    - 2 回目の入力トークン 144 は、1 回目の質問（40）と回答（75）に 2 回目の質問を足した分で、会話の履歴を送っていることが数字でも分かる。
+    - 1 回目だけ `Init Duration` があり遅いのは、apply の直後で Lambda が新しく起動したため（コールドスタート、Lambda の実行環境を新しく用意すること）。全部の行のログ（下）の時刻（1970 年からのミリ秒）で、1 回目の 3216 ms の内訳を見ると、次のようになる。
+      - `START` から `Initialized Bedrock client` まで 1784 ms。Bedrock のクライアント（boto3 の `bedrock-runtime`）を作る時間で、Gemini を呼ぶ処理には使っていない。元のコードの初期化を残したため、コールドスタートのたびにかかる。
+      - `Using model` から `Gemini usage` まで 1430 ms。Secrets Manager のクライアントを作ってキーを読む時間と、Gemini の応答を待つ時間の合計。ログには、この 2 つを分けて出していない。
+      - 2 回目は、クライアントもキーも使い回すので、`Using model` から `Gemini usage` までの 397 ms は、ほぼ Gemini の応答を待つ時間である（推論）。
+    - 最初の行の `INIT_START Runtime Version: python:3.14...` で、書き換えた `index.py` が Lambda の Python 3.14 で動いたことを確かめた（開発コンテナの Python は 3.12 なので、構文の確認しかできていなかった）。
+
+    ```text
+    | 1797066235703 | INIT_START Runtime Version: python:3.14.mainline.v118 Runtime Version ARN: arn:aws:lambda:us-east-1::runtime:eaebdc1115476ede1dce9876df554dcaaae527c20c43bd19bfeaa754e9eafb4d |
+    | 1797066236080 | START RequestId: f7578aca-b8f6-4b53-9909-31f567031dd2 Version: $LATEST |
+    | 1797066237864 | Initialized Bedrock client in region: us-east-1 |
+    | 1797066237864 | Processing message: AWS IAMのロールに付ける信頼ポリシーと権限ポリシーの違いを、アイデンティティベースとリソースベースのどちらに当たるかに触れて2文で説明してください。 |
+    | 1797066237864 | Using model: gemini-3.5-flash-lite |
+    | 1797066239294 | Gemini usage: {"promptTokenCount": 40, "candidatesTokenCount": 75, "totalTokenCount": 115, ...} finishReason: STOP |
+    | 1797066239294 | Gemini response length: 155 |
+    | 1797066239296 | END RequestId: f7578aca-b8f6-4b53-9909-31f567031dd2 |
+    | 1797066260454 | START RequestId: 5c9aff92-fd96-4858-b70b-ae5dc0582d01 Version: $LATEST |
+    | 1797066260455 | Processing message: その2つのうち、LambdaがSecrets Managerのシークレットを読む許可を書くのはどちらですか。ポリシーの名前だけ答えてください |
+    | 1797066260455 | Using model: gemini-3.5-flash-lite |
+    | 1797066260852 | Gemini usage: {"promptTokenCount": 144, "candidatesTokenCount": 3, "totalTokenCount": 147, ...} finishReason: STOP |
+    | 1797066260852 | Gemini response length: 6 |
+    | 1797066260853 | END RequestId: 5c9aff92-fd96-4858-b70b-ae5dc0582d01 |
+    ```
+
+    - エラーの行（`Error:`）は出ていない。Lambda は、実行ロールに足した権限でシークレットを読めた。
 - 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+  - コードは、Gemini の版を commit してから、`git revert` で打ち消す commit を作って戻した。課題文の `git restore` で捨てる方法と比べて、最後の `simplechat/` の中身は同じで、Gemini のコードが Git の履歴に残る（あとで `git show` で見返せる）。commit に `answer.md` を入れないよう、`git add` には `simplechat/` の 3 ファイルだけを指定した。
+
+    ```text
+    6567274 (HEAD -> lec07-adv1a) Revert "第7回 宿題 発展1A: Lambda の呼び出し先を Gemini API に変える"
+    1261777 第7回 宿題 発展1A: Lambda の呼び出し先を Gemini API に変える
+    ```
+
+  - `terraform.tfvars` の `model_id` を `"us.amazon.nova-lite-v1:0"` に書き戻し、plan で、発展1 で足した権限（別のリソース `aws_iam_role_policy.chat_lambda_gemini_secret`）が消え、`aws_lambda_function.chat` の `source_code_hash` と環境変数（`GEMINI_API_KEY_SECRET_ARN` を消し、`MODEL_ID` を戻す）だけが変わることを確かめてから適用した。
+
+    ```text
+    Plan: 0 to add, 1 to change, 1 to destroy.
+    ```
+
+  - 画面から質問して回答が返り、ログの `Using model:` が Nova Lite に戻った。ログには、元の `index.py` が書く `Calling Bedrock invoke_model API` と `Bedrock response:` の行も出た。
+
+    ```text
+    2026-12-12T13:22:18.704000+00:00 2026/12/12/[$LATEST]b9aca94faced46e588e46d0a5d4d812f Using model: us.amazon.nova-lite-v1:0
+    ```
+
+- 作業前の確認：
+  - やったこと：ブランチ `lec07-adv1a` で、`model_id` の値と、`terraform plan` の差分を確かめた。
+
+    ```bash
+    # 現在位置にかかわらず Terraform のフォルダへ移動する
+    cd "$(git rev-parse --show-toplevel)/simplechat/terraform"
+    # 今の model_id の行を表示する
+    grep -n '^model_id' terraform.tfvars
+    # .tf ファイル・state・AWS の実物を比べる
+    terraform plan
+    ```
+
+  - 結果：`model_id` は実装の宿題のあとに戻した Nova Lite のままで、差分は無かった。
+
+    ```text
+    23:model_id = "us.amazon.nova-lite-v1:0"
+    ...
+    No changes. Your infrastructure matches the configuration.
+    ```
+
+    - この状態から始めるので、このあとの plan に出る差分は、発展1 で自分が変えたものだけになる。
+    - plan の `Refreshing state...` などの行には、アカウント ID とメールアドレスが出るので、ここには最後の行だけを残した。
+- 疑問点:
+  - Gemini の実装は標準モジュールのurlib.request を使っているが、requests モジュールを使ったほうが良いか。ほかにもライブラリなどないか実装方法について調査したい。
 
 ### 発展2 の記録
 
