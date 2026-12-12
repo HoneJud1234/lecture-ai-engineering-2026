@@ -71,3 +71,10 @@ variable "log_retention_days" {
   type        = number
   default     = 7
 }
+
+# Gemini の API キーを入れたシークレットの名前（キーの値ではない）
+variable "gemini_api_key_secret_name" {
+  description = "Gemini の API キーを入れた Secrets Manager のシークレット名"
+  type        = string
+  default     = "simplechat/gemini-api-key"
+}
