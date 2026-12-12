@@ -743,6 +743,14 @@
     2026-12-12T13:22:18.704000+00:00 2026/12/12/[$LATEST]b9aca94faced46e588e46d0a5d4d812f Using model: us.amazon.nova-lite-v1:0
     ```
 
+  - 戻したあとに `terraform plan` を実行し、コードと AWS の実物に差が無いことを確かめた。
+
+    ```text
+    No changes. Your infrastructure matches the configuration.
+    ```
+
+  - Secrets Manager のシークレット `simplechat/gemini-api-key` は、1B と 2 では使わないので、2026-12-12 に `delete-secret --force-delete-without-recovery` で削除した。`describe-secret` が `ResourceNotFoundException` になったことで、削除を確かめた。
+
 - 作業前の確認：
   - やったこと：ブランチ `lec07-adv1a` で、`model_id` の値と、`terraform plan` の差分を確かめた。
 
@@ -768,6 +776,18 @@
 - 疑問点:
   - Gemini の実装は標準モジュールのurlib.request を使っているが、requests モジュールを使ったほうが良いか。ほかにもライブラリなどないか実装方法について調査したい。
 
+### 発展1B の記録
+
+<!-- 発展1B（手元の PC の Ollama ＋ ngrok）まで進んだら書きます。トークン・authtoken・ngrok の URL・アカウント ID・メールアドレス・画面の URL は書きません。 -->
+
+- 接続先と、使ったモデル：
+- API の仕様（認証・リクエストとレスポンスの形）：
+- API キーの渡し方：
+- 観測した失敗と、その原因・修正の根拠：
+- 動作の結果（Lambda のログなど）：
+- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+- 作業前の確認：
+
 ### 発展2 の記録
 
 <!-- 発展2 まで進んだら書きます。plan やログは、必要な部分を貼り付けてかまいません（アカウント ID・メールアドレスは伏せます。plan は STEP 3 の手順 5 のコマンドの結果から貼ります）。 -->
@@ -790,6 +810,6 @@
 <!-- 宿題まで書き終え、もう AWS を使わないと決めたときに片付けて、この欄を書いて push します。
      期限を過ぎても発展を続ける場合は「後で行う」を選んで予定の時期を書き、片付けたらこの欄を書き直して push します。 -->
 
-- 片付けの状況：後で行う（予定の時期：20026/12/13）
+- 片付けの状況：後で行う（予定の時期：2026/12/13）
 - `terraform destroy` の最後の行：
 - state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：
