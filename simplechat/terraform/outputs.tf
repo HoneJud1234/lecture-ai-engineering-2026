@@ -52,3 +52,10 @@ output "cloudfront_distribution_id" {
   description = "CloudFront ディストリビューション ID（キャッシュ削除などに使う）"
   value       = aws_cloudfront_distribution.website.id
 }
+
+# 最新公開版の番号を terraform output で表示する
+output "chat_lambda_latest_version" {
+  # 出力する値（例："2"）
+  value = aws_lambda_function.chat.version
+}
+
