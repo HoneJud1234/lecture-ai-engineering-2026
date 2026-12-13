@@ -80,6 +80,8 @@ resource "aws_lambda_function" "chat" {
 
   filename         = data.archive_file.chat_lambda.output_path
   source_code_hash = data.archive_file.chat_lambda.output_base64sha256
+  # コードか設定が変わった apply のたびに、中身を固定した番号付きの版（1、2、3…）を公開する
+  publish = true
 
   environment {
     variables = {

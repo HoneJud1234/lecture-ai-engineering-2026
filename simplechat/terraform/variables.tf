@@ -71,3 +71,31 @@ variable "log_retention_days" {
   type        = number
   default     = 7
 }
+
+# live が主に呼ぶ版の番号（Blue。昇格後は Green）
+variable "stable_version" {
+  # 変数の説明（terraform plan で値を聞かれたときなどに表示される）
+  description = "live の主な実行先。null のときは最新公開版"
+  # 版の番号は "1" のような文字列で扱う
+  type = string
+  # 指定しないときは null（未指定）。初回は最新公開版を使う
+  default = null
+}
+
+# 最新公開版（Green）へ追加で流す割合
+variable "canary_weight" {
+  # 変数の説明
+  description = "最新公開版へ追加で流す割合。0 以上 1 未満"
+  # 0.1 のような小数を受け取る
+  type = number
+  # 指定しないときは 0（追加の振り分けなし）
+  default = 0
+
+  # 値を受け取ったときに確かめる条件
+  validation {
+    # カナリアの振り分け割合が0以上、かつ1未満であること
+    condition = var.canary_weight >= 0 && var.canary_weight < 1
+    # 条件を満たさないときに表示する文
+    error_message = "canary_weight は 0 以上 1 未満にしてください。"
+  }
+}

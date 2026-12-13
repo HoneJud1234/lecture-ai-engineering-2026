@@ -46,7 +46,10 @@ resource "aws_api_gateway_integration" "chat_post" {
   http_method             = aws_api_gateway_method.chat_post.http_method
   type                    = "AWS_PROXY" # リクエストをそのまま Lambda に渡す
   integration_http_method = "POST"
-  uri                     = aws_lambda_function.chat.invoke_arn
+  # uri                     = aws_lambda_function.chat.invoke_arn
+  # 呼び出し先を、関数そのものからエイリアス live に変える（ARN の末尾に :live が付く）
+  uri = aws_lambda_alias.live.invoke_arn
+
 }
 
 # API Gateway から Lambda を呼び出す許可
@@ -56,6 +59,8 @@ resource "aws_lambda_permission" "api_gateway" {
   function_name = aws_lambda_function.chat.function_name
   principal     = "apigateway.amazonaws.com"
   source_arn    = "${aws_api_gateway_rest_api.chatbot.execution_arn}/*/POST/chat"
+  # この許可を、関数そのものではなくエイリアス live を呼ぶことに対して与える
+  qualifier = aws_lambda_alias.live.name
 }
 
 # ---------- OPTIONS（CORS プリフライト）----------
