@@ -3,6 +3,9 @@ __pycache__/
 .pytest_cache/
 *.pyc
 
+# ADKのローカル会話セッションと生成物
+.adk/
+
 # 秘密情報はコミットしない（APIキーは Codespaces secret で渡す）
 .env
 .env.*
@@ -33,4 +36,3 @@ lectures/*/.log/
 mlflow.db
 mlruns/
 mlartifacts/
-
