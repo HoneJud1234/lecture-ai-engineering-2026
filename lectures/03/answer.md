@@ -111,5 +111,116 @@
 
 - 取り組んだレベル：発展b
 - やったこと：
+    - Pi（パイ）の実行
+        - ホスト側の設定と分けて試すため、Pi用の開発コンテナを用意した。
+        - コンテナ内で Node.js v24.24.0、uv 0.12.3、Piの設定先 `/home/vscode/.pi/agent` に書き込めることを確認した。
+        - 公開版のバージョンと必要なNode.jsのバージョンを確認し、Pi 1.10.0を `--ignore-scripts` 付きでインストールした。
+        - リポジトリの外にあるコンテナ内の `~/pi-lab` を作業場所にし、Piを起動した。
+        - `answer.txt` に `30` と改行だけを保存するよう依頼し、続けてその1行を `計算結果: 30` に変更するよう依頼した。
+    - 調査
+        - ChatGPT に、以下の表形式で調査・整理するように指示し、Pydantic AI版の `INSTRUCTIONS` と Pi の `system-prompt.ts` の内容を比較した。
+        - Deepwiki を使って、Pi のシステムプロンプトを調査した。
+            - 最終出力関数から逆順にたどった全体像
+            ```
+            buildSystemPrompt  
+                → buildSystemPromptState   (L219)  セクション or 不透明文字列を返す  
+                    → buildSystemPromptSections (L146)  本体: セクションを組み立てる  
+                    → normalizeBuildSystemPromptOptions (L72)  入力の正規化  
+                    → buildRules (L101) / renderProjectContext (L92) / renderModel (L140)  部品  
+            ```
+        - `buildSystemPromptSections `関数は、`SystemPromptSections `型のオブジェクト`sections`を返す。
+            - TypeScript の組み込みユーティリティ型`Record`(「キーの型」と「値の型」を指定してオブジェクト型を作る)
+            - 以下の出力で、システムプロンプトを組み立てている。`preamble(前文・序文・導入文)`キー以外は、XML形式のタグを付与している。
+                ```json
+                    {  
+                        preamble: "You are a coding assistant running inside pi, ...",  
+                        tools: "<tools>- read: ...- bash: ...Additional tools may be available.</tools>",  
+                        rules: "<rules>- Use bash for file operations...- Be concise...</rules>",  
+                        docs: "<docs>Pi documentation...</docs>",  
+                        project_context: "<project_context>...</project_context>",  
+                        skills: "<skills>...</skills>",  
+                        model: "<model>You are powered by the model ...</model>",  
+                        cwd: "<cwd>/home/user/project</cwd>",  
+                    }
+                ```
+                ```typescript
+                // イメージ
+                const sections: SystemPromptSections = {
+                    preamble: "エージェントの役割・目的",
+                    tools: "<tools>利用可能なツールの一覧</tools>",
+                    rules: "<rules>行動ルール</rules>",
+                    docs: "<docs>ドキュメントの参照ルール</docs>",
+                    addendum: "<addendum>追加指示</addendum>",
+                    project_context: "<project_context>AGENTS.mdなどの内容</project_context>",
+                    skills: "<skills>利用可能なSkillsの情報</skills>",
+                    model: "<model>モデル情報</model>",
+                    cwd: "<cwd>現在の作業ディレクトリ</cwd>"
+                };
+                ```
+                - LLMに渡すときのイメージ
+                ```text
+                エージェントの役割・目的
+
+                <tools>
+                ツール一覧
+                </tools>
+
+                <rules>
+                行動ルール
+                </rules>
+
+                <docs>
+                ドキュメント参照ルール
+                </docs>
+
+                <project_context>
+                プロジェクト固有の指示
+                </project_context>
+
+                <skills>
+                利用可能なSkills
+                </skills>
+
+                <cwd>
+                現在の作業ディレクトリ
+                </cwd>
+                ```
+    - pi を実際に動かす
+        - 環境セットアップの手順書を作り、Pi用のDockerコンテナを立ち上げた。コンテナ内にPi coding-agentをインストールし、`pi` コマンドで起動した。
+        - 起動したPiにファイルの作成と編集を依頼し、ファイルを変更されることを確認した。
 - 結果：
+    - INSTRUCTIONSとPiの比較
+        | 項目          | 自分のINSTRUCTIONS                                                        | Pi（ソースコード原文）                                                                                                                                                                                                                                                                                                                                        | Pi（日本語訳）                                                                         | 内容                                          |
+        | ----------- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------- |
+        | 役割・目的       | あなたはAIエンジニアリング講座（AIE2026）の学習支援エージェントです。                                | You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code. [L174–175](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L174-L175)                                      | あなたはコーディングエージェントハーネスであるPi内で動作するコーディングアシスタントです。ユーザーのファイル調査、コマンド実行、コード変更を支援してください。 | エージェントの役割と目的を定義する。                          |
+        | 情報源の事前確認    | 用語や講座に固有のことを答える前に、必ず search_glossary で用語集を確認する。                        | Before implementing harness changes, read the relevant docs and examples in full, following related cross-references. [L187](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L187)                                                        | ハーネスの変更を実装する前に、関連するドキュメントと実装例を全文読み、関連する参照先も確認してください。                             | 回答や実装の前に、指定された情報源を確認するよう指示する。               |
+        | ツールの使用条件    | 回の内容を聞かれたら get_lecture_summary を使う。                                    | Use read to examine files instead of cat or sed. [read.ts L20–22](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/tools/read.ts?utm_source=chatgpt.com#L20-L22)                                                                                                                   | ファイルの内容を確認するときは、`cat`や`sed`ではなく`read`を使用してください。                                  | どのような状況で、どのツールを使用するかを定義する。                  |
+        | 不明な情報の扱い    | 用語集に見つからないことは、推測で断定せず「用語集にはない」と伝える。                                    | 直接対応する指示なし                                                                                                                                                                                                                                                                                                                                          | ―                                                                                | 情報の信頼性や不確実性に関する指示。Piの標準指示には、同等のルールを確認できない。  |
+        | 回答形式        | 回答の最後に、関係する回（第N回）を示す。                                                  | Be concise in your responses. [L135](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L135)                                                                                                                                                | 簡潔に回答してください。                                                                     | 回答の形式や表現方法を定義する。                            |
+        | 回答形式        | 回答の最後に、関係する回（第N回）を示す。                                                  | Show file paths clearly when working with files. [L136](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L136)                                                                                                                             | ファイルを扱う場合は、ファイルパスを明確に示してください。                                                    | 回答に含めるべき情報を定義する。                            |
+        | ツールの使用条件    | 学習記録の保存を頼まれたら save_learning_log を使う。                                   | Use write only for new files or complete rewrites. [write.ts L15–17](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/tools/write.ts?utm_source=chatgpt.com#L15-L17)                                                                                                               | `write`は、新規ファイルの作成またはファイル全体の書き換えにのみ使用してください。                                     | 操作内容に応じたツールの使用条件を定義する。                      |
+        | ツールの引数・入力仕様 | save_learning_log を使うときは、記録全体を表す短い日本語の title と Markdown の content を渡す。 | `path: Type.String({ description: "Path to the file to write (relative or absolute)" })`、`content: Type.String({ description: "Content to write to the file" })` [write.ts L10–13](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/tools/write.ts?utm_source=chatgpt.com#L10-L13) | `path`：書き込み先のファイルパス（相対パスまたは絶対パス）。`content`：ファイルに書き込む内容。                          | ツールに渡す引数とその意味を定義する。Piではツールの入力スキーマとして定義している。 |
+        | 禁止事項・行動方針   | 宿題の答えそのものは書かず、考え方のヒントで導く。                                              | 直接対応する指示なし                                                                                                                                                                                                                                                                                                                                          | ―                                                                                | エージェントの行動制約や教育方針を定義する。学習支援エージェント固有の指示。      |
+
+    -  Piに書かれていて、自分のINSTRUCTIONSに書かれていない内容
+
+        | 項目             | 自分のINSTRUCTIONS | Pi（ソースコード原文・実装）                                                                                                                                                                                                                                                                              | Pi（日本語訳・意味）                                                | 内容                               |
+        | -------------- | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | -------------------------------- |
+        | 利用可能なツールの一覧    | 記載なし            | `visibleTools.map((name) => ...)` [L176–179](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L176-L179)                                                                            | 利用可能なツールの名前と説明を一覧化する。                                      | LLMに現在利用可能なツールを伝える。              |
+        | ツールの使用ルールの動的追加 | 記載なし            | `for (const name of selectedTools)` [L131–133](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L131-L133)                                                                          | 選択されたツールごとに利用ルールを追加する。                                     | ツールの有効・無効に応じて指示を変更する。            |
+        | ドキュメントの参照条件    | 記載なし            | Pi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI) [L181](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L181) | ハーネス自体、SDK、拡張機能、テーマ、Skills、TUIについて質問された場合にのみ、Piのドキュメントを読む。 | 不要なドキュメント参照を抑え、質問内容に応じて情報源を参照する。 |
+        | 追加指示           | 記載なし            | `if (appendSystemPrompt) promptSections.addendum = appendSystemPrompt;` [L190](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L190)                                               | 追加のシステムプロンプトが存在する場合、追加指示のセクションに設定する。                       | 標準指示を維持しながら、ユーザー固有の指示を追加する。      |
+        | プロジェクト固有の指示    | 記載なし            | Project-specific instructions and guidelines: [L92–98](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L92-L98)                                                                    | プロジェクト固有の指示とガイドライン。                                        | `AGENTS.md`などから読み込んだ開発ルールを追加する。  |
+        | Skillsの利用      | 記載なし            | `formatSkillsForPrompt(skills, skillFileReadTool)` [L193–200](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L193-L200)                                                           | Skillsの情報をシステムプロンプト用の形式に変換する。                              | LLMに利用可能なSkillsを伝え、必要に応じて読み込ませる。 |
+        | モデル情報          | 記載なし            | You are powered by the model ${name} (${details}). [L140–143](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L140-L143)                                                           | あなたは指定されたモデルによって動作しています。                                   | モデル名、モデルID、プロバイダーをLLMに伝える。       |
+        | 作業ディレクトリ       | 記載なし            | `promptSections.cwd = cwd.replace(/\\/g, "/");` [L203](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L203)                                                                       | パスの区切り文字を統一し、現在の作業ディレクトリを設定する。                             | LLMに現在の作業場所を伝える。                 |
+        | システムプロンプトの動的構築 | 記載なし（固定文字列）     | `buildSystemPromptSections()` [L146–213](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L146-L213)                                                                                | 設定や実行環境に応じて、システムプロンプトの各セクションを構築する。                         | 異なるツール・プロジェクト・モデルに対応する。          |
+        | システムプロンプトの差分管理 | 記載なし            | `diffSystemPromptSections()` [L237–249](https://github.com/earendil-works/pi/blob/fa0710b1d1fdf520018e1dd939c512b2692795d0/packages/coding-agent/src/core/system-prompt.ts?utm_source=chatgpt.com#L237-L249)                                                                                 | 変更前と変更後のシステムプロンプトをセクション単位で比較し、差分を取得する。                     | 実行中に変更された指示を管理する。                |
 - 気づき・疑問：
+    - チャットで回答を返すだけでなく、Piがツールを選んで実際のファイルを作成・編集する様子を確認できた。同じファイル操作でも、新規作成には `bash`、既存内容の確認には `read`、部分変更には `edit` が使われた。
+    - Piの完了報告だけでなく、終了後にターミナルからファイルを読むことで、変更が保存されていることを確かめられた。
+    - これまでは、システムプロンプトは一つの長い文字列として定義するものと考えていたが、Piのように、役割や責務ごとにセクションを分け、実行環境に応じて動的に構築する設計があることを学んだ。
+    - ツール固有の使用ルールをツール側で定義することで、ツールを追加・削除するたびに共通のシステムプロンプトを修正する必要を減らせることが分かった。
+    - AGENTS.mdやSkillsなどの外部ファイルを読み込み、システムプロンプトに組み込むことで、エージェント本体のコードを変更せずに指示や機能を拡張できることが分かった。
+    - システムプロンプトの各セクションをXML形式のタグで区切ることで、LLMに指示の構造を明示していることが分かった。
+    - 自作のPydantic AI版の学習支援エージェントでも、今後ツールや機能が増えた場合、指示の責務を分離し、動的にシステムプロンプトを構築する設計を取り入れられるのではないかと考えた。
