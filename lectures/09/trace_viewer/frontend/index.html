@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>トレースを読む</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="app">
+    <div class="list">
+        <div class="find">
+            <label for="find">質問を言葉で絞る（<span id="count">0</span>問、新しい順）</label>
+            <input id="find" type="search">
+            <button type="button" id="open-help">使い方と表示の意味</button>
+        </div>
+        <p class="problem" id="problem" role="status" hidden></p>
+        <nav aria-label="質問の一覧" id="list"></nav>
+        <p class="none" id="none" hidden>この言葉を含む質問はありません。言葉を短くしてください。</p>
+    </div>
+    <main id="main"></main>
+</div>
+<dialog id="help" aria-labelledby="help-title">
+    <h2 id="help-title" tabindex="-1" autofocus>使い方と表示の意味</h2>
+
+    <h3>1問を判定する流れ</h3>
+    <ol>
+        <li>Quri で質問を送ると、2秒ほどでこのページに出ます。</li>
+        <li>管理表の「正解（教材の場所）」にある資料が、右の「返ったチャンク」にあるかを見ます。</li>
+        <li>回答の文を押し、右に出る「根拠になりそうな箇所」と読み比べます。</li>
+        <li>管理表に、判定・観察メモ・一言メモを書きます。</li>
+    </ol>
+
+    <h3>「根拠になりそうな箇所」とは</h3>
+    <p>押した文と似ている箇所を、返ったチャンクの中から機械的に探したものです。同じ数字やモデル名があるか、同じ文字の並びが多いかで順位を付けています。AI は意味を判断していません。そのため、似ているだけで内容が違う箇所も出ます。</p>
+
+    <h3>読み比べた結果の考え方</h3>
+    <dl>
+        <dt>同じことが書いてある ＋ <span class="badge accepted">根拠として採用</span></dt>
+        <dd>根拠があります。</dd>
+        <dt>同じことが書いてある ＋ <span class="badge rejected">挙げたが除外</span></dt>
+        <dd>モデルは根拠に挙げましたが、アプリが引用から外しました。モデルの引用もれではありません。</dd>
+        <dt>同じことが書いてある ＋ <span class="badge unused">挙げていない</span></dt>
+        <dd>モデルの引用もれの可能性があります。「受講生に見せない資料」と付くものは、挙げても引用に出ません。</dd>
+        <dt>どこにも書いていない</dt>
+        <dd>モデルが足した可能性があります。大きく言い換えた文は探せないことがあるので、チャンクの全文も見ます。</dd>
+    </dl>
+
+    <h3>数字の色</h3>
+    <dl>
+        <dt><span class="num">黄色い数字</span></dt>
+        <dd>引用されたチャンクに、同じ表記の数字があります。何についての数字かは読んで確かめます。</dd>
+        <dt><span class="num missing">赤い数字</span></dt>
+        <dd>引用されたチャンクに、同じ表記がありません。単位を直した数字や計算した数字も赤くなります。</dd>
+    </dl>
+    <p>引用が1件も無い質問では、返ったチャンク全部と比べます。「採用」も黄色も、回答が正しいという意味ではありません。</p>
+
+    <form method="dialog"><button>閉じる</button></form>
+</dialog>
+</body>
+</html>
